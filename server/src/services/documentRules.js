@@ -3,6 +3,8 @@
  * Handles keyword spotting, fuzzy OCR correction, regex patterns, and privacy masking.
  */
 
+const { validateVerhoeff } = require('./authenticityValidator');
+
 // Privacy masking helpers
 function maskAadhaar(raw) {
   const digits = raw.replace(/\D/g, '');
@@ -94,41 +96,12 @@ function evaluateAadhaar(normalized, upperText, rawText) {
   const supportingMatches = [];
   const patterns = [];
 
-  // Strong Indicators
-  if (/\baadha+r\b/.test(normalized) || /\baadhar\b/.test(normalized)) {
-    strongMatches.push('Aadhaar');
-  }
-  if (normalized.includes('आधार')) {
-    strongMatches.push('आधार (Hindi Aadhaar)');
-  }
-  if (normalized.includes('ఆధార్')) {
-    strongMatches.push('ఆధార్ (Telugu Aadhaar)');
-  }
-  if (normalized.includes('ஆதார்')) {
-    strongMatches.push('ஆதார் (Tamil Aadhaar)');
-  }
-  if (normalized.includes('ಆಧಾರ್')) {
-    strongMatches.push('ಆಧಾರ್ (Kannada Aadhaar)');
-  }
-  if (normalized.includes('ആധാർ')) {
-    strongMatches.push('ആധാർ (Malayalam Aadhaar)');
-  }
+  // Strong Indicators: Official Issuing Authority & UIDAI Slogans
   if (normalized.includes('unique identification authority of india')) {
     strongMatches.push('Unique Identification Authority of India');
   }
   if (/\buidai\b/.test(normalized)) {
     strongMatches.push('UIDAI');
-  }
-
-  // Supporting Indicators
-  if (
-    /\bmera\s*aadha+r\b/.test(normalized) ||
-    normalized.includes('मेरी पहचान') ||
-    normalized.includes('నా ఆధార్') ||
-    normalized.includes('నా గుర్తింపు') ||
-    normalized.includes('గుర్తింపు')
-  ) {
-    supportingMatches.push('Aadhaar Slogan / Identity marker');
   }
   if (
     normalized.includes('government of india') ||
@@ -137,7 +110,36 @@ function evaluateAadhaar(normalized, upperText, rawText) {
     normalized.includes('இந்திய அரசு') ||
     normalized.includes('ಭಾರತ ಸರ್ಕಾರ')
   ) {
-    supportingMatches.push('Government of India');
+    strongMatches.push('Government of India');
+  }
+  if (
+    /\bmera\s*aadha+r\b/.test(normalized) ||
+    normalized.includes('मेरी पहचान') ||
+    normalized.includes('నా ఆధార్') ||
+    normalized.includes('నా గుర్తింపు') ||
+    normalized.includes('గుర్तिంపు')
+  ) {
+    strongMatches.push('Aadhaar Slogan (Mera Aadhaar)');
+  }
+
+  // Supporting Indicators
+  if (/\baadha+r\b/.test(normalized) || /\baadhar\b/.test(normalized)) {
+    supportingMatches.push('Aadhaar mention');
+  }
+  if (normalized.includes('आधार')) {
+    supportingMatches.push('आधार (Hindi Aadhaar)');
+  }
+  if (normalized.includes('ఆధార్')) {
+    supportingMatches.push('ఆధార్ (Telugu Aadhaar)');
+  }
+  if (normalized.includes('ஆதார்')) {
+    supportingMatches.push('ஆதார் (Tamil Aadhaar)');
+  }
+  if (normalized.includes('ಆಧಾರ್')) {
+    supportingMatches.push('ಆಧಾರ್ (Kannada Aadhaar)');
+  }
+  if (normalized.includes('ആധാർ')) {
+    supportingMatches.push('ആധാർ (Malayalam Aadhaar)');
   }
   if (/\benrol+ment\s*no\b/.test(normalized)) {
     supportingMatches.push('Enrollment No');
@@ -171,11 +173,15 @@ function evaluateAadhaar(normalized, upperText, rawText) {
     patterns.push(`16-Digit VID: ${maskVid(vidMatch[1] || vidMatch[0])}`);
   }
 
-  // 12-Digit Aadhaar Pattern (must NEVER establish Aadhaar alone)
-  // Look for spaced 4-4-4 digit format
+  // 12-Digit Aadhaar Pattern (validated with Verhoeff mathematical checksum)
   const aadhaarNumMatch = rawText.match(/\b\d{4}\s\d{4}\s\d{4}\b/);
   if (aadhaarNumMatch) {
-    patterns.push(`12-Digit Aadhaar Format: ${maskAadhaar(aadhaarNumMatch[0])}`);
+    const isVerhoeff = validateVerhoeff(aadhaarNumMatch[0]);
+    if (isVerhoeff) {
+      patterns.push(`12-Digit Aadhaar Format: ${maskAadhaar(aadhaarNumMatch[0])}`);
+    } else {
+      supportingMatches.push(`Unverified 12-Digit Number: ${maskAadhaar(aadhaarNumMatch[0])}`);
+    }
   }
 
   // Scoring
@@ -362,13 +368,16 @@ function evaluateDrivingLicense(normalized, upperText, rawText) {
   if (normalized.includes('motor driving licence') || normalized.includes('motor driving license')) {
     strongMatches.push('Motor Driving Licence');
   }
+  if (/\blicen[sc]e\s*(?:no|number)\b/.test(normalized) || /\bdl\s*(?:no|number)\b/.test(normalized)) {
+    strongMatches.push('License No / Number');
+  }
 
   // Supporting Indicators
-  if (/\bdl\s*no\b/.test(normalized) || /\bdl\s*number\b/.test(normalized)) {
+  if ((/\bdl\s*no\b/.test(normalized) || /\bdl\s*number\b/.test(normalized)) && !strongMatches.includes('License No / Number')) {
     supportingMatches.push('DL No');
   }
-  if (/\blicen[sc]e\s*no\b/.test(normalized)) {
-    supportingMatches.push('Licence No');
+  if (/\blicen[sc]e\s*(?:no|number)\b/.test(normalized) && !strongMatches.includes('License No / Number')) {
+    supportingMatches.push('Licence No / Number');
   }
   if (normalized.includes('transport department') || normalized.includes('transport dept')) {
     supportingMatches.push('Transport Department');

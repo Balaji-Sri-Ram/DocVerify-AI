@@ -20,8 +20,26 @@ dataset_working/
 dataset_backup/
 
 # Model Training Caches & Baseline Backups
+models/.cache*/
 models/.cache_features/
+models/.cache_aadhaar_pan/
 models/document_classifier_baseline_backup/
+
+# Generated Test & Audit PDFs & Scripts
+*.pdf
+server/scripts/generate_authenticity_pdf.py
+
+# Python Cache & Virtual Environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Editor & IDE Directories
+.vscode/
+.idea/
+*.sw?
 
 # Tesseract OCR Language Models (Auto-downloaded on demand)
 *.traineddata

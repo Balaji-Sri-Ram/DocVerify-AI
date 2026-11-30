@@ -5,12 +5,17 @@
  */
 
 const CATEGORIES = ['aadhaar', 'pan', 'passport', 'driving_license'];
+const { validateDocumentAuthenticity } = require('./authenticityValidator');
 
 const DISPLAY_NAMES = {
   aadhaar: 'Aadhaar Card',
   pan: 'PAN Card',
   passport: 'Indian Passport',
   driving_license: 'Driving Licence',
+  fake_aadhaar: 'Invalid / Fake Aadhaar Card',
+  fake_pan: 'Invalid / Fake PAN Card',
+  fake_passport: 'Invalid / Fake Indian Passport',
+  fake_driving_license: 'Invalid / Fake Driving Licence',
   other: 'Other'
 };
 
@@ -23,6 +28,10 @@ function getConfidenceLevel(confidence) {
 
 function formatDocName(type) {
   if (type === 'other') return 'Other Document';
+  if (type && type.startsWith('fake_')) {
+    const base = type.replace('fake_', '');
+    return `Invalid / Fake ${DISPLAY_NAMES[base] || base}`;
+  }
   return DISPLAY_NAMES[type] || type || 'Unknown Document';
 }
 
@@ -213,33 +222,78 @@ function fuseMultimodalDecision({
   }
 
   // ---------------------------------------------------------------------------
-  // 4. NO OCR PATTERN, BUT VISUAL MODEL STRONGLY RECOGNIZES DOCUMENT
-  // (Only for clear images where document features are unambiguous, e.g. Passport cover)
+  // 4. HYBRID MULTIMODAL RESCUE (Strong Visual >= 70% + Corroborating OCR Clue >= 15)
+  // For documents where the primary header text is partially occluded, faint, or cropped,
+  // but the visual model recognizes the physical layout AND OCR detects corroborating
+  // document attributes (e.g. vehicle classes, document number pattern, or supporting markers).
   // ---------------------------------------------------------------------------
-  else if (visualConfidence >= 0.85) {
+  else if (
+    visualCategory &&
+    visualConfidence >= 0.70 &&
+    ocrEvidence?.[visualCategory] &&
+    (
+      ocrEvidence[visualCategory].score >= 15 ||
+      (ocrEvidence[visualCategory].patterns && ocrEvidence[visualCategory].patterns.length > 0) ||
+      (ocrEvidence[visualCategory].supportingMatches && ocrEvidence[visualCategory].supportingMatches.length > 0)
+    )
+  ) {
+    const visOcr = ocrEvidence[visualCategory];
     finalCategory = visualCategory;
-    finalConfidence = visualConfidence * 0.88;
+    finalConfidence = Math.min(0.92, (visualConfidence * 0.6) + ((visOcr.score / 100) * 0.4));
     confidenceLevel = getConfidenceLevel(finalConfidence);
+    const clues = (visOcr.supportingMatches || []).concat(visOcr.patterns || []).join(', ');
     reasoning.push(
-      `Visual identification: Document layout strongly matched ${formatDocName(visualCategory)} (${(visualConfidence * 100).toFixed(1)}%).`
+      `Hybrid Multimodal Verification: Visual layout strongly identified ${formatDocName(visualCategory)} (${(visualConfidence * 100).toFixed(1)}%), and OCR corroborated document attributes (${clues || 'Partial pattern'}). Joint evidence confirms category.`
     );
   }
 
   // ---------------------------------------------------------------------------
-  // 5. CLEAR IMAGE, BUT MATCHES NONE OF OUR 4 DOCUMENTS (Unrelated Image / Other)
+  // 5. NO OCR ATTRIBUTES / PATTERNS MATCHED (Unrelated Image / Other Category)
+  // Strict Anti-Hallucination Gate: If OCR detects zero verifiable document attributes,
+  // visual prediction alone cannot verify a document. The document is classified as Other.
   // ---------------------------------------------------------------------------
   else {
     finalCategory = 'other';
     finalConfidence = 0;
     decisionStatus = 'WRONG_DOCUMENT';
     confidenceLevel = 'LOW';
-    reasoning.push(
-      'The uploaded image does not match any of the 4 supported Indian identity documents (Aadhaar Card, PAN Card, Indian Passport, or Driving Licence).'
-    );
+    if (visualConfidence >= 0.85) {
+      reasoning.push(
+        `Visual model indicated similarity to ${formatDocName(visualCategory)} (${(visualConfidence * 100).toFixed(1)}%), but OCR detected none of the required textual attributes or identity numbers for any supported document. Visual prediction alone cannot verify a document without OCR attribute confirmation. The document is classified as Other.`
+      );
+    } else {
+      reasoning.push(
+        'The uploaded image does not match any of the 4 supported Indian identity documents (Aadhaar Card, PAN Card, Indian Passport, or Driving Licence). No required document attributes or text markers were identified.'
+      );
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 6. DOCUMENT AUTHENTICITY & ANTI-FRAUD VERIFICATION GATE
+  // Verifies mathematical checksums (Verhoeff for Aadhaar, ICAO for Passport),
+  // legal entity schema (PAN 4th & 5th chars), state code/age checks (DL),
+  // and official government issuing authority requirements.
+  // ---------------------------------------------------------------------------
+  let isFakeDocument = false;
+  let fakeReason = '';
+
+  if (finalCategory && finalCategory !== 'other' && !finalCategory.startsWith('fake_')) {
+    const authenticity = validateDocumentAuthenticity(finalCategory, {}, rawText, visualConfidence);
+    if (authenticity.isCriticalFailure) {
+      isFakeDocument = true;
+      fakeReason = authenticity.issues[0] || authenticity.explanation;
+      reasoning.push(
+        `Authenticity Check Failed for ${formatDocName(finalCategory)}: ${authenticity.explanation}`
+      );
+      finalCategory = `fake_${finalCategory}`;
+      finalConfidence = 0;
+      decisionStatus = 'INVALID_DOCUMENT';
+      confidenceLevel = 'LOW';
+    }
   }
 
   // Derived confidence level
-  if (finalCategory && finalCategory !== 'other') {
+  if (finalCategory && finalCategory !== 'other' && !finalCategory.startsWith('fake_')) {
     confidenceLevel = getConfidenceLevel(finalConfidence);
   }
 
@@ -247,7 +301,18 @@ function fuseMultimodalDecision({
   // Final Outcome Mapping
   // ---------------------------------------------------------------------------
   let message = '';
-  if (finalCategory && finalCategory !== 'other') {
+  if (finalCategory && finalCategory.startsWith('fake_')) {
+    decisionStatus = 'INVALID_DOCUMENT';
+    isFakeDocument = true;
+    const detectedDocTitle = formatDocName(finalCategory);
+    const baseType = finalCategory.replace('fake_', '');
+    if (selectedType && selectedType !== baseType) {
+      const selectedDocTitle = formatDocName(selectedType);
+      message = `${detectedDocTitle} detected. You selected ${selectedDocTitle}, but the uploaded file appears to be a fabricated ${formatDocName(baseType)}: ${fakeReason || 'The document failed statutory validity and authenticity checks.'} Please upload an authentic, government-issued document.`;
+    } else {
+      message = `${detectedDocTitle} detected. ${fakeReason || 'The document failed statutory validity and authenticity checks.'} Please upload an authentic, government-issued document.`;
+    }
+  } else if (finalCategory && finalCategory !== 'other') {
     if (finalCategory === selectedType) {
       decisionStatus = 'CORRECT_DOCUMENT';
       message = `Your uploaded document matches the selected ${formatDocName(selectedType)} category.`;
@@ -257,7 +322,7 @@ function fuseMultimodalDecision({
     }
   } else if (finalCategory === 'other') {
     decisionStatus = 'WRONG_DOCUMENT';
-    message = 'Wrong document uploaded. Please upload the selected document.';
+    message = `Wrong document uploaded. No verifiable attributes of ${formatDocName(selectedType)} were detected. Please upload a valid ${formatDocName(selectedType)}.`;
   } else if (decisionStatus === 'UNABLE_TO_VERIFY') {
     message = 'The document could not be verified confidently. Please upload a clearer image.';
   } else {
@@ -269,6 +334,8 @@ function fuseMultimodalDecision({
     status: decisionStatus,
     selectedType,
     detectedType: finalCategory,
+    isFake: isFakeDocument || (finalCategory ? finalCategory.startsWith('fake_') : false),
+    subStatus: (isFakeDocument || (finalCategory && finalCategory.startsWith('fake_'))) ? 'FAKE_OR_INVALID' : undefined,
     confidence: Number(finalConfidence.toFixed(4)),
     confidenceLevel,
     message,

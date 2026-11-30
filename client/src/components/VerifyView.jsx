@@ -14,9 +14,11 @@ import {
   Car,
   RotateCcw,
   ShieldCheck,
+  ShieldAlert,
   AlertTriangle,
   Sparkles,
-  ArrowRight
+  ArrowRight,
+  Lock
 } from 'lucide-react';
 import { classifyDocument } from '../services/api';
 import DocumentScanner, { stopAllCameraHardware } from './DocumentScanner';
@@ -54,7 +56,7 @@ const DOCUMENT_OPTIONS = [
 ];
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
-const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/jpg'];
+const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/jpg', 'application/pdf'];
 
 export default function VerifyView() {
   const [selectedType, setSelectedType] = useState('aadhaar');
@@ -64,6 +66,7 @@ export default function VerifyView() {
   const [fileMeta, setFileMeta] = useState(null);
   const [isDragging, setIsDragging] = useState(false);
   const [validationError, setValidationError] = useState('');
+  const [pdfPassword, setPdfPassword] = useState('');
   
   // Verification states
   const [isLoading, setIsLoading] = useState(false);
@@ -88,11 +91,23 @@ export default function VerifyView() {
 
   // Measure real-time image dimensions and size
   const updateFileMeta = (file, previewUrl, sourceName) => {
+    const isPdfDoc = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    const formattedSize = file.size >= 1024 * 1024
+      ? `${(file.size / (1024 * 1024)).toFixed(2)} MB`
+      : `${(file.size / 1024).toFixed(1)} KB`;
+
+    if (isPdfDoc) {
+      setFileMeta({
+        formattedSize,
+        resolution: 'Digital Document',
+        format: 'PDF',
+        source: sourceName
+      });
+      return;
+    }
+
     const img = new Image();
     img.onload = () => {
-      const formattedSize = file.size >= 1024 * 1024
-        ? `${(file.size / (1024 * 1024)).toFixed(2)} MB`
-        : `${(file.size / 1024).toFixed(1)} KB`;
       const format = file.type ? file.type.replace('image/', '').toUpperCase() : 'JPEG';
       setFileMeta({
         formattedSize,
@@ -150,8 +165,9 @@ export default function VerifyView() {
     setResult(null);
 
     // Validate MIME type
-    if (!ALLOWED_TYPES.includes(file.type.toLowerCase())) {
-      setValidationError(`Unsupported file format (${file.type || 'unknown'}). Please upload a JPEG, PNG, or WebP image.`);
+    const isPdfDoc = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    if (!ALLOWED_TYPES.includes(file.type.toLowerCase()) && !isPdfDoc) {
+      setValidationError(`Unsupported file format (${file.type || 'unknown'}). Please upload a JPEG, PNG, WebP, or PDF document.`);
       return;
     }
 
@@ -203,20 +219,21 @@ export default function VerifyView() {
     setResult(null);
     setStep('verify');
     setValidationError('');
+    setPdfPassword('');
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
   };
 
   // Submit to Real Backend API
-  const handleVerify = async () => {
+  const handleVerify = async (overridePassword = null) => {
     if (!selectedType) {
       setValidationError('Please select the claimed document type.');
       return;
     }
 
     if (!selectedFile) {
-      setValidationError('Please upload a document image to verify.');
+      setValidationError('Please provide a document image or PDF to verify.');
       return;
     }
 
@@ -224,9 +241,19 @@ export default function VerifyView() {
     setValidationError('');
     setResult(null);
 
+    // If overridePassword is a string (e.g. from Unlock & Verify button), use it.
+    // Otherwise, use pdfPassword entered in the right-side box of the uploaded PDF card.
+    // Ensure we ignore non-string event arguments (such as React click SyntheticEvents).
+    const activePassword = typeof overridePassword === 'string'
+      ? overridePassword.trim()
+      : (typeof pdfPassword === 'string' ? pdfPassword.trim() : '');
+
     try {
-      const response = await classifyDocument(selectedFile, selectedType);
+      const response = await classifyDocument(selectedFile, selectedType, activePassword);
       setResult(response);
+      if (response.previewThumbnail) {
+        setFilePreview(response.previewThumbnail);
+      }
     } catch (err) {
       setResult({
         success: false,
@@ -245,8 +272,30 @@ export default function VerifyView() {
     if (!typeKey || typeKey === 'other' || typeKey === 'none' || typeKey === 'unknown') {
       return 'Other';
     }
+    if (typeKey.startsWith('fake_')) {
+      const baseKey = typeKey.replace('fake_', '');
+      const foundBase = DOCUMENT_OPTIONS.find((d) => d.id === baseKey);
+      return `Invalid / Fake ${foundBase ? foundBase.name : 'Document'}`;
+    }
     const found = DOCUMENT_OPTIONS.find((d) => d.id === typeKey);
     return found ? found.name : 'Other';
+  };
+
+  const getProtectedDocLabel = (typeKey) => {
+    switch (typeKey) {
+      case 'aadhaar':
+        return 'e-Aadhaar';
+      case 'pan':
+        return 'e-PAN';
+      case 'passport':
+        return 'e-Passport';
+      case 'driving_license':
+        return 'e-Driving Licence';
+      default: {
+        const found = DOCUMENT_OPTIONS.find((d) => d.id === typeKey);
+        return found ? `e-${found.name}` : 'e-Document';
+      }
+    }
   };
 
   // If matched and user transitioned to the form step, render the interactive form view
@@ -302,9 +351,14 @@ export default function VerifyView() {
           Select what document you are presenting, upload its photo, and let our trained AI model independently verify if the uploaded document matches your claim.
         </p>
         {/* Mobile notice placed at top */}
-        <p className="lg:hidden text-[11px] text-red-600 font-medium px-2 pt-1 leading-snug">
-          <span className="font-bold">Note:</span> Only updated documents are verified. If your documents are outdated or very old documents, please update them and then verify it.
-        </p>
+        <div className="lg:hidden text-[11px] text-red-600 font-medium px-2 pt-1 leading-snug space-y-1">
+          <p>
+            <span className="font-bold">Note:</span> Only updated documents are verified. If your documents are outdated or very old documents, please update them and then verify it.
+          </p>
+          <p>
+            <span className="font-bold">Imp Note:</span> Please upload a clear image / document.
+          </p>
+        </div>
       </div>
 
       {/* Verification Card with Side Note outside the complete box */}
@@ -424,27 +478,37 @@ export default function VerifyView() {
           <input
             ref={fileInputRef}
             type="file"
-            accept=".jpg,.jpeg,.png,.webp"
+            accept=".jpg,.jpeg,.png,.webp,.pdf,application/pdf"
             className="hidden"
             onChange={handleFileChange}
           />
 
-          {/* When an image is confirmed/selected, show the clean preview card (matching Screenshot 2) */}
+          {/* When an image or PDF is confirmed/selected, show the clean preview card */}
           {filePreview ? (
             <div className="border border-muted-border rounded-xl sm:rounded-2xl p-3 sm:p-4 bg-beige-light flex flex-col sm:flex-row items-center gap-3 sm:gap-4 shadow-xs">
               <div className="w-full sm:w-44 h-40 sm:h-36 rounded-xl overflow-hidden bg-warm-white border border-muted-border flex items-center justify-center relative shadow-xs shrink-0">
-                <img
-                  src={filePreview}
-                  alt="Document Preview"
-                  onError={(e) => {
-                    if (selectedFile) {
-                      const fresh = URL.createObjectURL(selectedFile);
-                      setFilePreview(fresh);
-                      e.target.src = fresh;
-                    }
-                  }}
-                  className="w-full h-full object-contain"
-                />
+                {selectedFile?.name?.toLowerCase().endsWith('.pdf') && !filePreview?.startsWith('data:image') ? (
+                  <div className="flex flex-col items-center justify-center p-3 text-center">
+                    <div className="w-12 h-12 rounded-xl bg-red-100 text-red-700 flex items-center justify-center mb-1.5 shadow-xs">
+                      <FileText className="w-6 h-6" />
+                    </div>
+                    <span className="text-xs font-bold text-forest-deep uppercase tracking-wider">PDF Document</span>
+                    <span className="text-[10px] text-forest/60 mt-0.5 max-w-[140px] truncate">{selectedFile.name}</span>
+                  </div>
+                ) : (
+                  <img
+                    src={filePreview}
+                    alt="Document Preview"
+                    onError={(e) => {
+                      if (selectedFile && !selectedFile?.name?.toLowerCase().endsWith('.pdf')) {
+                        const fresh = URL.createObjectURL(selectedFile);
+                        setFilePreview(fresh);
+                        e.target.src = fresh;
+                      }
+                    }}
+                    className="w-full h-full object-contain"
+                  />
+                )}
               </div>
 
               <div className="flex-1 min-w-0 space-y-1 w-full text-center sm:text-left">
@@ -455,7 +519,7 @@ export default function VerifyView() {
                   <button
                     onClick={handleReset}
                     className="p-1 rounded-lg text-forest/50 hover:text-red-700 hover:bg-red-50 transition-colors shrink-0 touch-manipulation cursor-pointer"
-                    title="Remove Image"
+                    title="Remove File"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -463,6 +527,28 @@ export default function VerifyView() {
                 <p className="text-[10px] sm:text-xs text-forest/70 truncate">
                   Size: {fileMeta?.formattedSize || `${(selectedFile?.size / 1024).toFixed(1)} KB`} • {fileMeta?.resolution ? `${fileMeta.resolution} • ` : ''}Source: {fileMeta?.source || (inputMode === 'scan' ? 'Camera Scan' : 'File Upload')}
                 </p>
+
+                {/* Password field for locked PDF documents (e.g. e-Aadhaar) */}
+                {selectedFile?.name?.toLowerCase().endsWith('.pdf') && (
+                  <div className="pt-1">
+                    <div className="flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5 text-forest/60 shrink-0" />
+                      <input
+                        type="password"
+                        value={pdfPassword}
+                        onChange={(e) => setPdfPassword(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            handleVerify();
+                          }
+                        }}
+                        placeholder={`Password (if protected ${getProtectedDocLabel(selectedType)})`}
+                        className="w-full max-w-xs px-2.5 py-1 text-xs border border-muted-border rounded-lg bg-warm-white focus:outline-none focus:border-forest"
+                      />
+                    </div>
+                  </div>
+                )}
+
                 <div className="pt-1.5 sm:pt-2 flex flex-wrap gap-2 justify-center sm:justify-start">
                   <button
                     type="button"
@@ -476,7 +562,7 @@ export default function VerifyView() {
                     }}
                     className="text-xs font-semibold text-forest hover:underline cursor-pointer touch-manipulation py-1"
                   >
-                    {fileMeta?.source === 'Camera Scan' || inputMode === 'scan' ? 'Retake Image' : 'Replace Image'}
+                    {fileMeta?.source === 'Camera Scan' || inputMode === 'scan' ? 'Retake Image' : 'Replace File'}
                   </button>
                   <span className="text-muted-border self-center">•</span>
                   <button
@@ -514,16 +600,16 @@ export default function VerifyView() {
                     <UploadCloud className="w-5 h-5 sm:w-6 sm:h-6" />
                   </div>
                   <h4 className="font-bold text-forest-deep text-xs sm:text-sm mb-1">
-                    Drag and drop your document image here
+                    Drag and drop your document image or PDF here
                   </h4>
                   <p className="text-[11px] sm:text-xs text-forest/70 mb-3 sm:mb-4">
-                    Supports JPEG, PNG, or WebP • Max 10 MB
+                    Supports JPEG, PNG, WebP, or PDF • Max 10 MB
                   </p>
                   <button
                     type="button"
                     className="px-4 py-2 rounded-lg bg-forest text-warm-white text-xs font-semibold hover:bg-forest-deep active:scale-[0.98] transition-all shadow-xs touch-manipulation"
                   >
-                    Browse Image Files
+                    Browse Files
                   </button>
                 </div>
               )}
@@ -544,7 +630,7 @@ export default function VerifyView() {
           <div className="pt-1 sm:pt-2">
             <button
               id="verify-doc-btn"
-              onClick={handleVerify}
+              onClick={() => handleVerify()}
               disabled={isLoading || !selectedFile}
               className={`w-full py-3 sm:py-3.5 rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center space-x-2 transition-all cursor-pointer shadow-xs active:scale-[0.99] touch-manipulation ${
                 isLoading || !selectedFile
@@ -605,16 +691,12 @@ export default function VerifyView() {
                     <div className="text-[9px] sm:text-[10px] text-forest/70 font-semibold uppercase truncate">Visual Prediction</div>
                     <div className="font-bold text-forest-deep text-xs sm:text-sm truncate">
                       {getDocName(result.visualResult?.category || result.detectedType)}
-                      <span className="text-[11px] font-normal text-forest/80 ml-1">
-                        ({((result.visualResult?.confidence || result.confidence) * 100).toFixed(0)}%)
-                      </span>
                     </div>
                   </div>
                   <div className="bg-warm-white/90 p-2.5 sm:p-3 rounded-xl border border-forest/20 min-w-0">
                     <div className="text-[9px] sm:text-[10px] text-forest/70 font-semibold uppercase truncate">OCR Category</div>
                     <div className="font-bold text-forest text-xs sm:text-sm truncate">
                       {result.ocrResult?.category ? getDocName(result.ocrResult.category) : 'Detected'}
-                      {result.ocrResult?.score ? ` (${result.ocrResult.score}%)` : ''}
                     </div>
                   </div>
                 </div>
@@ -655,18 +737,26 @@ export default function VerifyView() {
               </div>
             )}
 
-            {(result.status === 'WRONG_DOCUMENT' || result.status === 'MISMATCH') && (
+            {(result.status === 'WRONG_DOCUMENT' || result.status === 'MISMATCH' || result.status === 'INVALID_DOCUMENT' || result.isFake || result.detectedType?.startsWith('fake_')) && (
               <div className="bg-[#FFF5F5] border-2 border-red-600 rounded-2xl p-4 sm:p-6 text-red-950 shadow-xs space-y-3 sm:space-y-4">
                 <div className="flex items-center space-x-2.5">
                   <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-red-600 text-warm-white flex items-center justify-center shrink-0">
-                    <FileX2 className="w-4 h-4 sm:w-5 sm:h-5 text-warm-white" />
+                    {(result.status === 'INVALID_DOCUMENT' || result.isFake || result.detectedType?.startsWith('fake_')) ? (
+                      <ShieldAlert className="w-4 h-4 sm:w-5 sm:h-5 text-warm-white" />
+                    ) : (
+                      <FileX2 className="w-4 h-4 sm:w-5 sm:h-5 text-warm-white" />
+                    )}
                   </div>
                   <div className="min-w-0">
                     <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-red-700 truncate block">
-                      Multimodal Verification Outcome
+                      {(result.status === 'INVALID_DOCUMENT' || result.isFake || result.detectedType?.startsWith('fake_'))
+                        ? 'Authenticity & Fraud Security Alert'
+                        : 'Multimodal Verification Outcome'}
                     </span>
                     <h3 className="text-lg sm:text-xl font-black text-red-900 tracking-tight leading-tight">
-                      WRONG DOCUMENT UPLOADED
+                      {(result.status === 'INVALID_DOCUMENT' || result.isFake || result.detectedType?.startsWith('fake_'))
+                        ? `${getDocName(result.detectedType).toUpperCase()} DETECTED`
+                        : 'WRONG DOCUMENT UPLOADED'}
                     </h3>
                   </div>
                 </div>
@@ -691,16 +781,12 @@ export default function VerifyView() {
                     <div className="text-[9px] sm:text-[10px] text-red-700/80 font-semibold uppercase truncate">Visual Prediction</div>
                     <div className="font-bold text-red-950 text-xs sm:text-sm truncate">
                       {getDocName(result.visualResult?.category || result.detectedType)}
-                      <span className="text-[11px] font-normal text-red-800 ml-1">
-                        ({((result.visualResult?.confidence || result.confidence) * 100).toFixed(0)}%)
-                      </span>
                     </div>
                   </div>
                   <div className="bg-warm-white p-2.5 sm:p-3 rounded-xl border border-red-200 min-w-0">
                     <div className="text-[9px] sm:text-[10px] text-red-700/80 font-semibold uppercase truncate">OCR Category</div>
                     <div className="font-bold text-red-700 text-xs sm:text-sm truncate">
                       {result.ocrResult?.category ? getDocName(result.ocrResult.category) : 'Not Detected'}
-                      {result.ocrResult?.score ? ` (${result.ocrResult.score}%)` : ''}
                     </div>
                   </div>
                 </div>
@@ -789,6 +875,60 @@ export default function VerifyView() {
               </div>
             )}
 
+            {result.status === 'PASSWORD_REQUIRED' && (
+              <div className="bg-amber-50 border-2 border-amber-500 rounded-2xl p-4 sm:p-6 text-amber-950 shadow-xs space-y-3 sm:space-y-4">
+                <div className="flex items-center space-x-2 text-amber-900 font-bold">
+                  <Lock className="w-5 h-5 text-amber-600 shrink-0" />
+                  <span className="text-xs sm:text-sm uppercase tracking-wide">
+                    Password Protected PDF Document
+                  </span>
+                </div>
+                <p className="text-xs sm:text-sm text-amber-900 leading-relaxed font-medium">
+                  {result.message}
+                </p>
+                <div className="space-y-2 bg-white/90 p-3 sm:p-4 rounded-xl border border-amber-200 shadow-xs">
+                  <label className="block text-xs font-bold text-forest-deep">
+                    Enter Document Password:
+                  </label>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="password"
+                      value={pdfPassword}
+                      onChange={(e) => setPdfPassword(e.target.value)}
+                      placeholder={selectedType === 'aadhaar' ? 'e.g. AARA1992' : selectedType === 'pan' ? 'e.g. 02092006' : 'Enter Document Password'}
+                      className="flex-1 px-3 py-2 text-xs sm:text-sm border border-muted-border rounded-lg bg-warm-white focus:outline-none focus:border-forest"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && pdfPassword) {
+                          handleVerify(pdfPassword);
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={!pdfPassword || isLoading}
+                      onClick={() => handleVerify(pdfPassword)}
+                      className="px-4 py-2 bg-forest hover:bg-forest-deep active:scale-[0.98] disabled:opacity-50 text-warm-white text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer shadow-xs"
+                    >
+                      Unlock & Verify
+                    </button>
+                  </div>
+                  {selectedType === 'aadhaar' ? (
+                    <p className="text-[11px] text-forest/70 leading-snug">
+                      UIDAI standard password format for e-Aadhaar: First 4 letters of your name in CAPITAL + 4-digit Year of Birth (e.g. AARA1992).
+                    </p>
+                  ) : selectedType === 'pan' ? (
+                    <p className="text-[11px] text-forest/70 leading-snug">
+                      Income Tax Department standard password format for e-PAN: Date of Birth in DDMMYYYY format (e.g. 02092006).
+                    </p>
+                  ) : (
+                    <p className="text-[11px] text-forest/70 leading-snug">
+                      Enter the password used to protect this {getProtectedDocLabel(selectedType)} PDF document.
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+
             {(result.status === 'INVALID_IMAGE' || result.status === 'INVALID_SELECTION' || result.status === 'NETWORK_ERROR') && (
               <div className="bg-red-50 border-2 border-red-400 rounded-2xl p-4 sm:p-6 text-red-900 shadow-xs space-y-2">
                 <div className="flex items-center space-x-2 text-red-800 font-bold">
@@ -853,9 +993,12 @@ export default function VerifyView() {
       </div>
 
       {/* Note placed at the right side outside of the complete box at the top (aligned with document selection) */}
-      <aside className="hidden lg:block lg:absolute lg:left-[calc(100%+1.5rem)] lg:top-6 lg:w-60 xl:w-72 text-red-600 text-xs sm:text-sm font-medium leading-relaxed pointer-events-none select-none">
+      <aside className="hidden lg:block lg:absolute lg:left-[calc(100%+1.5rem)] lg:top-6 lg:w-60 xl:w-72 text-red-600 text-xs sm:text-sm font-medium leading-relaxed pointer-events-none select-none space-y-2">
         <p>
           <span className="font-bold">Note:</span> Only updated documents are verified. If your documents are outdated or very old documents, please update them and then verify it.
+        </p>
+        <p>
+          <span className="font-bold">Imp Note:</span> Please upload a clear image / document.
         </p>
       </aside>
     </div>

@@ -11,12 +11,16 @@
     "train": "node scripts/trainModel.js"
   },
   "dependencies": {
+    "@hyzyla/pdfium": "^3.0.0",
     "@tensorflow-models/mobilenet": "^2.1.1",
     "@tensorflow/tfjs": "^4.22.0",
     "@tensorflow/tfjs-node": "^4.22.0",
     "cors": "^2.8.5",
     "express": "^4.19.2",
+    "jsqr": "^1.4.0",
     "multer": "^1.4.5-lts.1",
+    "pdf-img-convert": "^2.0.0",
+    "pdf-parse": "^2.4.5",
     "puppeteer-core": "^25.18.1",
     "sharp": "^0.33.5",
     "tesseract.js": "^7.0.0"

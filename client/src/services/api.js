@@ -62,10 +62,14 @@ export async function getDatasetStats() {
  * @param {string} selectedType - 'aadhaar' | 'pan' | 'passport' | 'driving_license'
  * @returns {Promise<Object>} API response payload
  */
-export async function classifyDocument(file, selectedType) {
+export async function classifyDocument(file, selectedType, password = '') {
   const formData = new FormData();
   formData.append('image', file);
   formData.append('selectedType', selectedType);
+  if (password) {
+    formData.append('password', password);
+    formData.append('pdfPassword', password);
+  }
 
   try {
     const res = await apiClient.post('/api/classify', formData, {
