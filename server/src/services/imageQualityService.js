@@ -88,6 +88,58 @@ async function assessImageQuality(buffer) {
   }
 }
 
+/**
+ * Enhances and upscales an uploaded document image strictly in RAM (zero disk/DB storage)
+ * before visual classification and OCR extraction.
+ * - Auto-orients via EXIF
+ * - Upscales low/medium-resolution captures up to 1800px using Lanczos3
+ * - Gently lifts shadowed/dim lighting and applies edge-preserving sharpening
+ *
+ * @param {Buffer} buffer - Original image buffer in RAM
+ * @param {Object|null} imageQuality - Optional quality metrics from assessImageQuality
+ * @returns {Promise<Buffer>} - Enhanced in-memory image buffer
+ */
+async function enhanceDocumentBuffer(buffer, imageQuality = null) {
+  try {
+    const meta = await sharp(buffer).metadata();
+    const origWidth = meta.width || 0;
+    const origHeight = meta.height || 0;
+    const maxDim = Math.max(origWidth, origHeight);
+
+    let pipeline = sharp(buffer)
+      .rotate()
+      .flatten({ background: '#ffffff' });
+
+    // Upscale low/medium-res photos (e.g. phone crops, WhatsApp images) up to 1800px via Lanczos3
+    if (maxDim > 0 && maxDim < 1800) {
+      const targetMax = Math.min(1800, Math.round(maxDim * 2));
+      pipeline = pipeline.resize({
+        width: origWidth >= origHeight ? targetMax : undefined,
+        height: origHeight > origWidth ? targetMax : undefined,
+        fit: 'inside',
+        kernel: sharp.kernel.lanczos3,
+        withoutEnlargement: false
+      });
+    }
+
+    // Gentle shadow/lighting lift for dim captures
+    if (imageQuality && typeof imageQuality.avgBrightness === 'number' && imageQuality.avgBrightness < 95) {
+      pipeline = pipeline.gamma(1.15).modulate({ brightness: 1.1 });
+    }
+
+    // Mild contrast normalization + edge-preserving sharpening, lossless PNG buffer in RAM
+    return await pipeline
+      .normalize()
+      .sharpen({ sigma: 0.9, m1: 0.8, m2: 1.4 })
+      .png({ compressionLevel: 1 })
+      .toBuffer();
+  } catch (err) {
+    console.warn('[ImageQualityService] Enhancement warning, falling back to original buffer:', err.message);
+    return buffer;
+  }
+}
+
 module.exports = {
-  assessImageQuality
+  assessImageQuality,
+  enhanceDocumentBuffer
 };

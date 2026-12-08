@@ -355,6 +355,87 @@ async function extractTextFromImage(imageBuffer, options = {}) {
     }
   }
 
+  // Step 4.6: For Indian Driving Licences with guilloche wave backgrounds (e.g. Union of India / Sarathi cards),
+  // colored wave lines can obscure slashes in dates (e.g. 22/09/2033, 23/09/2013, 20/12/1987).
+  // If fewer than 2 formatted dates were resolved on a DL, run a clean threshold(115) pass to strip background lines.
+  const isDl = options.documentType === 'driving_license' ||
+    /\b(?:Driving\s*Licen[cs]e|Union\s*of\s*India|Motor\s*Vehicle)\b/i.test(rawText) ||
+    /\b[A-Z]{2}\d{2}\s?\d{4}\d{6,7}\b/i.test(rawText);
+
+  const detectedDateCount = (rawText.match(/\b\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{4}\b/g) || []).length;
+
+  if (isDl && detectedDateCount < 2 && !options.skipDlThreshold) {
+    try {
+      const threshPipeline = sharp(imageBuffer)
+        .rotate()
+        .resize({
+          width: (origMeta.width && origMeta.width < 1600) ? 1600 : undefined,
+          fit: 'inside',
+          withoutEnlargement: false
+        })
+        .grayscale()
+        .normalize()
+        .threshold(115);
+
+      const threshBuffer = await threshPipeline.toBuffer();
+      const threshResult = await worker.recognize(threshBuffer, {}, { text: true, blocks: true });
+      const threshText = threshResult.data.text || '';
+
+      if (threshText.trim().length >= 15) {
+        const threshPrepMeta = await sharp(threshBuffer).metadata().catch(() => ({}));
+        const threshStructured = normalizeStructuredOcr(
+          threshResult.data,
+          origMeta,
+          threshPrepMeta,
+          'dl_threshold_115'
+        );
+
+        structured.lines = (structured.lines || []).concat(threshStructured.lines || []);
+        const threshLns = threshText.split('\n').map(l => l.trim()).filter(Boolean);
+        rawLines = rawLines.concat(threshLns);
+        engLines = engLines.concat(threshLns);
+        rawText = rawText + '\n' + threshText;
+        engText = engText + '\n' + threshText;
+      }
+    } catch (dlErr) {
+      console.warn('[OcrService] DL guilloche-suppression OCR warning:', dlErr.message);
+    }
+  }
+
+  // Step 4.7: For Aadhaar Cards (especially PVC cards or phone photos on dark backgrounds),
+  // dark borders and bottom holographic gradients can cause default Otsu binarization to drop the 12-digit number.
+  // If no 12-digit Aadhaar number was found, run a clean threshold(135) recovery pass.
+  const isAadhaar = options.documentType === 'aadhaar' ||
+    /\b(?:Aadhaar|Aadhar|UIDAI|Unique\s*Identification|Mera\s*Aadhaar|Government\s*of\s*India)\b/i.test(rawText);
+  const has12DigitAadhaar = /\b\d{4}\s?\d{4}\s?\d{4}\b/.test(rawText);
+
+  if (isAadhaar && !has12DigitAadhaar && !options.skipAadhaarThreshold) {
+    try {
+      const threshBuffer = await preprocessForOcr(imageBuffer, PREPROCESS_VARIANTS.THRESHOLD);
+      const threshResult = await worker.recognize(threshBuffer, {}, { text: true, blocks: true });
+      const threshText = threshResult.data.text || '';
+
+      if (threshText.trim().length >= 15) {
+        const threshPrepMeta = await sharp(threshBuffer).metadata().catch(() => ({}));
+        const threshStructured = normalizeStructuredOcr(
+          threshResult.data,
+          origMeta,
+          threshPrepMeta,
+          'aadhaar_threshold_135'
+        );
+
+        structured.lines = (structured.lines || []).concat(threshStructured.lines || []);
+        const threshLns = threshText.split('\n').map(l => l.trim()).filter(Boolean);
+        rawLines = rawLines.concat(threshLns);
+        engLines = engLines.concat(threshLns);
+        rawText = rawText + '\n' + threshText;
+        engText = engText + '\n' + threshText;
+      }
+    } catch (aadhaarErr) {
+      console.warn('[OcrService] Aadhaar threshold recovery OCR warning:', aadhaarErr.message);
+    }
+  }
+
   return {
     rawText,
     engText,

@@ -200,15 +200,23 @@ function extractDrivingLicenseDocument(structuredOcr, rawText = '', lines = []) 
 
   // -------------------------------------------------------------
   // FIELDS 3, 4, 5: DATES (DOB, ISSUE DATE, VALID TILL)
-  // Multi-alias matching + Chronological reconciliation
+  // Multi-alias matching + Label-anchored slashless fallback + Chronological reconciliation
   // -------------------------------------------------------------
   let dobCandidate = null;
   let issueCandidate = null;
   let expiryCandidate = null;
 
+  const parseSlashlessDate = (rawDigits) => {
+    const m = (rawDigits || '').match(/\b(\d{2})(\d{2})(\d{4})\b/);
+    if (!m) return null;
+    const cd = correctDateCandidate(`${m[1]}/${m[2]}/${m[3]}`);
+    return (cd && cd.isValid) ? cd : null;
+  };
+
   // Pattern 1: Direct inline label matches (e.g. "DOI: 15-08-2024", "Valid Till: 14-08-2044")
-  for (const l of textLines) {
-    const txt = l.text;
+  for (let i = 0; i < textLines.length; i++) {
+    const txt = textLines[i].text;
+    const nextTxt = (i + 1 < textLines.length) ? textLines[i + 1].text : '';
 
     // Issue Date inline
     if (!issueCandidate) {
@@ -216,15 +224,33 @@ function extractDrivingLicenseDocument(structuredOcr, rawText = '', lines = []) 
       if (doiMatch) {
         const cd = correctDateCandidate(doiMatch[1]);
         if (cd && cd.isValid) issueCandidate = cd;
+      } else {
+        // Label-anchored slashless fallback (same line or immediately next line)
+        const doiSlashlessInline = txt.match(/(?:DOI|Issue\s*Date|Date\s*of\s*Issue|Issued)\s*[:;\-\.]?\s*(\d{8})\b/i);
+        if (doiSlashlessInline) {
+          issueCandidate = parseSlashlessDate(doiSlashlessInline[1]);
+        } else if (/(?:DOI|Issue\s*Date|Date\s*of\s*Issue)/i.test(txt) && nextTxt) {
+          const nextSlashless = nextTxt.match(/^\s*(\d{8})\b/);
+          if (nextSlashless) issueCandidate = parseSlashlessDate(nextSlashless[1]);
+        }
       }
     }
 
-    // Expiry Date inline
+    // Expiry / Validity Date inline
     if (!expiryCandidate) {
-      const expMatch = txt.match(/(?:Validity\s*\(NT\)|Valid\s*Till|Valid\s*Upto|Expiry\s*Date|Exp\s*Date)\s*[:;\-\.]?\s*(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{4})/i);
+      const expMatch = txt.match(/(?:Validity\s*\(NT\)|Valid\s*Till|Valid\s*Upto|Date\s*of\s*Validate|Validity|Expiry\s*Date|Exp\s*Date)\s*[:;\-\.]?\s*(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{4})/i);
       if (expMatch) {
         const cd = correctDateCandidate(expMatch[1]);
         if (cd && cd.isValid) expiryCandidate = cd;
+      } else {
+        // Label-anchored slashless fallback (same line or immediately next line)
+        const expSlashlessInline = txt.match(/(?:Validity\s*\(NT\)|Valid\s*Till|Valid\s*Upto|Date\s*of\s*Validate|Validity|Expiry\s*Date|Exp\s*Date)\s*[:;\-\.]?\s*(\d{8})\b/i);
+        if (expSlashlessInline) {
+          expiryCandidate = parseSlashlessDate(expSlashlessInline[1]);
+        } else if (/(?:Validity|Valid\s*Till|Valid\s*Upto|Date\s*of\s*Validate|Expiry\s*Date)/i.test(txt) && nextTxt) {
+          const nextSlashless = nextTxt.match(/^\s*(\d{8})\b/);
+          if (nextSlashless) expiryCandidate = parseSlashlessDate(nextSlashless[1]);
+        }
       }
     }
 
@@ -234,6 +260,19 @@ function extractDrivingLicenseDocument(structuredOcr, rawText = '', lines = []) 
       if (dobMatch) {
         const cd = correctDateCandidate(dobMatch[1]);
         if (cd && cd.isValid && cd.year < 2015) dobCandidate = cd;
+      } else {
+        // Label-anchored slashless fallback (same line or immediately next line, e.g. "Date of Birth\n20121987")
+        const dobSlashlessInline = txt.match(/(?:DOB|D0B|008|Date\s*of\s*Birth|of\s*Birth)\s*[:;\-\.]?\s*(\d{8})\b/i);
+        if (dobSlashlessInline) {
+          const cd = parseSlashlessDate(dobSlashlessInline[1]);
+          if (cd && cd.year < 2015) dobCandidate = cd;
+        } else if (/(?:DOB|D0B|Date\s*of\s*Birth|of\s*Birth)/i.test(txt) && nextTxt) {
+          const nextSlashless = nextTxt.match(/^\s*(\d{8})\b/);
+          if (nextSlashless) {
+            const cd = parseSlashlessDate(nextSlashless[1]);
+            if (cd && cd.year < 2015) dobCandidate = cd;
+          }
+        }
       }
     }
   }

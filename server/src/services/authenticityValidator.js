@@ -505,6 +505,8 @@ function validateDrivingLicenseAuthenticity(extractedFields = {}, rawText = '', 
     text.includes('govt. of') ||
     text.includes('govt of') ||
     text.includes('indian union') ||
+    text.includes('union of india') ||
+    /\bunion\s+of\s+[a-z]{3,6}\b[\s\S]{0,20}\bdriving\s+licen[cs]e\b/i.test(text) ||
     text.includes('union driving licence') ||
     text.includes('parivahan') ||
     text.includes('rto') ||
@@ -548,8 +550,9 @@ function validateDrivingLicenseAuthenticity(extractedFields = {}, rawText = '', 
   }
 
   // Check 3: Mandatory Statutory Entitlement Fields (DOB, Validity/Issue Date)
-  const hasDob = Boolean(extractedFields.dob || /(?:date\s*of\s*birth|dob|जन्म)/i.test(rawText));
-  const hasValidity = Boolean(extractedFields.validTill || extractedFields.issueDate || /(?:valid|validity|issue\s*date|जारी)/i.test(rawText));
+  const hasFormattedDates = /\b\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{4}\b/.test(rawText);
+  const hasDob = Boolean(extractedFields.dob || /(?:date\s*of\s*birth|of\s*birth|dob|जन्म)/i.test(rawText) || hasFormattedDates);
+  const hasValidity = Boolean(extractedFields.validTill || extractedFields.issueDate || /(?:valid|validity|issue\s*date|जारी)/i.test(rawText) || hasFormattedDates);
   if (!hasDob && !hasValidity) {
     issues.push('Missing mandatory statutory driving entitlement fields (Date of Birth, Validity/Expiry Date, and Authorized Vehicle Class).');
   }

@@ -1,7 +1,7 @@
 const sharp = require('sharp');
 const modelService = require('../services/modelService');
 const ocrService = require('../services/ocrService');
-const { assessImageQuality } = require('../services/imageQualityService');
+const { assessImageQuality, enhanceDocumentBuffer } = require('../services/imageQualityService');
 const { evaluateDocumentRules } = require('../services/documentRules');
 const { fuseMultimodalDecision, formatDocName } = require('../services/decisionEngine');
 const { extractDocumentFields } = require('../services/fieldExtractor');
@@ -121,16 +121,18 @@ async function classifyDocument(req, res, next) {
       });
     }
 
-    // 4. Run Multimodal Pipeline in Parallel:
+    // 4. Assess original image quality, then enhance/upscale strictly in RAM before verification:
     // Pipeline A: Visual MobileNet v2 Feature Extractor + Dense Head (Independent)
     // Pipeline B: Full-Resolution Multi-Language OCR Engine (Tesseract.js)
-    // Pipeline C: Objective Image Quality & Sharpness Analysis (Laplacian Variance)
+    // Pipeline C: Objective Image Quality & Sharpness Analysis (Laplacian Variance on original buffer)
     console.log(`[ClassifyController] Processing document (Claimed: ${selectedType})...`);
 
-    const [visualPrediction, ocrExtraction, imageQuality] = await Promise.all([
-      modelService.predictDocument(workingImageBuffer),
-      ocrService.extractTextFromImage(workingImageBuffer),
-      assessImageQuality(workingImageBuffer)
+    const imageQuality = await assessImageQuality(workingImageBuffer);
+    const enhancedImageBuffer = await enhanceDocumentBuffer(workingImageBuffer, imageQuality);
+
+    const [visualPrediction, ocrExtraction] = await Promise.all([
+      modelService.predictDocument(enhancedImageBuffer),
+      ocrService.extractTextFromImage(workingImageBuffer)
     ]);
 
     // If PDF contains high-quality native digital vector text, merge it with OCR
@@ -216,7 +218,7 @@ async function classifyDocument(req, res, next) {
         visualPrediction.confidence
       );
 
-      if (postAuth.isCriticalFailure || fusedDecision.isFake) {
+      if (postAuth.isCriticalFailure) {
         const failureIssue = (postAuth.issues && postAuth.issues[0]) || postAuth.explanation || 'Failed statutory authenticity checks.';
         console.warn(`[Authenticity Gate] Document failed deep authenticity check: ${failureIssue}`);
         const docTitle = formatDocName(candidateDocType);
@@ -234,10 +236,28 @@ async function classifyDocument(req, res, next) {
 
         fusedDecision.explanation = `Authenticity Verification Failed for ${docTitle}: ${postAuth.explanation || failureIssue} ` + fusedDecision.explanation;
         extractedFields = {};
-      } else if (fusedDecision.status !== 'CORRECT_DOCUMENT') {
-        // If the detected document is authentic but does not match the user's selected category,
-        // clear extracted fields so the wrong form is not pre-filled.
-        extractedFields = {};
+      } else {
+        if (fusedDecision.isFake) {
+          // Preliminary pre-extraction authenticity check had flagged a false alarm before fields were extracted.
+          // Now that post-extraction authenticity passed, restore the genuine classification outcome.
+          fusedDecision.isFake = false;
+          fusedDecision.subStatus = undefined;
+          fusedDecision.detectedType = candidateDocType;
+          const docTitle = formatDocName(candidateDocType);
+          if (selectedType && candidateDocType === selectedType) {
+            fusedDecision.status = 'CORRECT_DOCUMENT';
+            fusedDecision.message = `Your uploaded document matches the selected ${docTitle} category.`;
+          } else {
+            fusedDecision.status = 'WRONG_DOCUMENT';
+            fusedDecision.message = `You selected ${formatDocName(selectedType)}, but the uploaded document appears to be a ${docTitle}.`;
+          }
+        }
+
+        if (fusedDecision.status !== 'CORRECT_DOCUMENT') {
+          // If the detected document is authentic but does not match the user's selected category,
+          // clear extracted fields so the wrong form is not pre-filled.
+          extractedFields = {};
+        }
       }
     }
 

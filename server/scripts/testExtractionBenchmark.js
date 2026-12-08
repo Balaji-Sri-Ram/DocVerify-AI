@@ -663,6 +663,49 @@ runTest('Cross-Category Mismatch with Fraudulent Document (Selected: DL, Uploade
   assert.ok(decision.message.includes('Driving Licence'), 'Message must mention the selected Driving Licence claim');
 });
 
+// ---------------------------------------------------------
+// TEST 22: Union of India Smart-Card DL & Label-Anchored Slashless Date Fallback
+// Ensures 8-digit numbers are only converted to dates when anchored right after Date of Birth / Issue / Validity,
+// and never when appearing as arbitrary ID numbers.
+// ---------------------------------------------------------
+runTest('Union of India Smart-Card DL & Label-Anchored Slashless Date Fallback (AN01 20130003278)', () => {
+  const { extractDocumentFields } = require('../src/services/extraction');
+  const rawText = [
+    'UNION OF INDIA Driving Licence',
+    'AN01 20130003278',
+    'Ref ID: 12051999',
+    'Date of Issue',
+    '23/09/2013',
+    'Validity',
+    '22/09/2033',
+    'Date of Birth',
+    '20121987',
+    'Blood Group A+',
+    'Name',
+    'ASHRAF ALI',
+    'Son/Daughter/Wife of',
+    'MOHAMMED ALI'
+  ].join('\n');
+
+  const fields = extractDocumentFields('driving_license', rawText, rawText.split('\n'));
+  assert.strictEqual(fields.dlNumber, 'AN01 20130003278', 'DL number must match AN01 20130003278');
+  assert.strictEqual(fields.fullName, 'ASHRAF ALI', 'Name must match ASHRAF ALI');
+  assert.strictEqual(fields.dob, '20/12/1987', 'Label-anchored slashless DOB 20121987 must convert to 20/12/1987');
+  assert.strictEqual(fields.issueDate, '23/09/2013', 'Issue date must match 23/09/2013');
+  assert.strictEqual(fields.validTill, '22/09/2033', 'Validity date must match 22/09/2033');
+
+  // Verify unanchored 8-digit ID numbers are NOT converted into dates when no date label precedes them
+  const unanchoredText = 'UNION OF INDIA Driving Licence\nAN01 20130003278\nCard Ref: 12051999\nName\nASHRAF ALI';
+  const unanchoredFields = extractDocumentFields('driving_license', unanchoredText, unanchoredText.split('\n'));
+  assert.strictEqual(unanchoredFields.dob, '', 'Unanchored 8-digit ID 12051999 must NOT be converted to DOB');
+  assert.strictEqual(unanchoredFields.issueDate, '', 'Unanchored 8-digit ID 12051999 must NOT be converted to Issue Date');
+  assert.strictEqual(unanchoredFields.validTill, '', 'Unanchored 8-digit ID 12051999 must NOT be converted to Valid Till');
+
+  const auth = validateDocumentAuthenticity('driving_license', fields, rawText, 0.70);
+  assert.strictEqual(auth.isAuthentic, true, 'Authentic Union of India smart-card DL must be accepted');
+  assert.strictEqual(auth.isCriticalFailure, false, 'Must NOT trigger critical failure');
+});
+
 console.log('\n====================================================');
 console.log(`Results: ${passedTests}/${totalTests} tests passed.`);
 console.log('====================================================\n');
