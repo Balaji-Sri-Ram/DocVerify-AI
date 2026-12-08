@@ -1,5 +1,8 @@
+const path = require('path');
 const { createWorker } = require('tesseract.js');
 const sharp = require('sharp');
+
+const TESSDATA_DIR = path.resolve(__dirname, '../..');
 
 let engWorker = null;
 let multiWorker = null;
@@ -30,7 +33,7 @@ async function initOcrWorker() {
   isInitializingEng = true;
   try {
     console.log('[OcrService] Initializing fast English Tesseract worker (eng)...');
-    engWorker = await createWorker('eng');
+    engWorker = await createWorker('eng', 1, { langPath: TESSDATA_DIR, cachePath: TESSDATA_DIR });
     console.log('[OcrService] English Tesseract worker ready.');
     return engWorker;
   } catch (err) {
@@ -57,7 +60,7 @@ async function initMultiLangWorker() {
   isInitializingMulti = true;
   try {
     console.log('[OcrService] Initializing multi-language fallback worker (eng + hin + regional)...');
-    multiWorker = await createWorker(['eng', 'hin', 'tel', 'tam', 'kan', 'mal']);
+    multiWorker = await createWorker(['eng', 'hin', 'tel', 'tam', 'kan', 'mal'], 1, { langPath: TESSDATA_DIR, cachePath: TESSDATA_DIR });
     console.log('[OcrService] Multi-language worker ready.');
     return multiWorker;
   } catch (err) {
@@ -447,34 +450,6 @@ async function extractTextFromImage(imageBuffer, options = {}) {
 }
 
 /**
- * Targeted Regional OCR:
- * Crops a specific bounding box from the document image and runs OCR on that sub-region.
- * Used for targeted re-evaluation of missing or ambiguous fields (e.g. Name, DOB, DL number).
- */
-async function ocrRegion(imageBuffer, cropBbox, variant = PREPROCESS_VARIANTS.DEFAULT) {
-  try {
-    const meta = await sharp(imageBuffer).metadata();
-    const left = Math.max(0, Math.floor(cropBbox.x0 !== undefined ? cropBbox.x0 : (cropBbox.left || 0)));
-    const top = Math.max(0, Math.floor(cropBbox.y0 !== undefined ? cropBbox.y0 : (cropBbox.top || 0)));
-    const right = Math.min(meta.width, Math.ceil(cropBbox.x1 !== undefined ? cropBbox.x1 : (left + (cropBbox.width || 100))));
-    const bottom = Math.min(meta.height, Math.ceil(cropBbox.y1 !== undefined ? cropBbox.y1 : (top + (cropBbox.height || 40))));
-    const width = right - left;
-    const height = bottom - top;
-
-    if (width < 15 || height < 10) return null;
-
-    const croppedBuffer = await sharp(imageBuffer)
-      .extract({ left, top, width, height })
-      .toBuffer();
-
-    return await extractTextFromImage(croppedBuffer, { variant, skipFallback: true });
-  } catch (err) {
-    console.warn('[OcrService] Regional OCR error:', err.message);
-    return null;
-  }
-}
-
-/**
  * Cleanly terminates OCR workers on server shutdown.
  */
 async function terminateWorker() {
@@ -494,6 +469,5 @@ module.exports = {
   initMultiLangWorker,
   preprocessForOcr,
   extractTextFromImage,
-  ocrRegion,
   terminateWorker
 };

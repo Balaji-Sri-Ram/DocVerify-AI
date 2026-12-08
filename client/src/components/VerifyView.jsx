@@ -269,6 +269,9 @@ export default function VerifyView() {
   };
 
   const getDocName = (typeKey) => {
+    if (typeKey === 'blurred_image') {
+      return 'Blurred Image';
+    }
     if (!typeKey || typeKey === 'other' || typeKey === 'none' || typeKey === 'unknown') {
       return 'Other';
     }
@@ -852,10 +855,14 @@ export default function VerifyView() {
                   </div>
                   <div className="min-w-0">
                     <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-amber-700 truncate block">
-                      Verification Uncertainty
+                      {(result.subStatus === 'BLURRED_IMAGE' || result.detectedType === 'blurred_image')
+                        ? 'Image Quality Alert'
+                        : 'Verification Uncertainty'}
                     </span>
                     <h3 className="text-lg sm:text-xl font-black text-amber-950 tracking-tight leading-tight">
-                      UNABLE TO VERIFY CONFIDENTLY
+                      {(result.subStatus === 'BLURRED_IMAGE' || result.detectedType === 'blurred_image')
+                        ? 'BLURRED IMAGE'
+                        : 'UNABLE TO VERIFY CONFIDENTLY'}
                     </h3>
                   </div>
                 </div>

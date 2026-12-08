@@ -181,7 +181,7 @@ async function classifyDocument(req, res, next) {
     let extractedFields = {};
     let fieldReliability = {};
 
-    const candidateDocType = targetType && targetType !== 'other'
+    const candidateDocType = targetType && targetType !== 'other' && targetType !== 'blurred_image'
       ? (targetType.startsWith('fake_') ? targetType.replace('fake_', '') : targetType)
       : null;
 

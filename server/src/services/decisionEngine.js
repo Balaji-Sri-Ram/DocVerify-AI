@@ -28,6 +28,7 @@ function getConfidenceLevel(confidence) {
 
 function formatDocName(type) {
   if (type === 'other') return 'Other Document';
+  if (type === 'blurred_image') return 'Blurred Image';
   if (type && type.startsWith('fake_')) {
     const base = type.replace('fake_', '');
     return `Invalid / Fake ${DISPLAY_NAMES[base] || base}`;
@@ -114,11 +115,12 @@ function fuseMultimodalDecision({
 
     return {
       status: 'UNABLE_TO_VERIFY',
+      subStatus: 'BLURRED_IMAGE',
       selectedType,
-      detectedType: null,
+      detectedType: 'blurred_image',
       confidence: 0,
       confidenceLevel: 'LOW',
-      message: 'The uploaded image is not clear or blurry. Please upload or capture a clearer, well-lit image of your document.',
+      message: 'Please upload a clear image.',
       explanation: reasoning.join(' '),
       visualResult: {
         category: visualCategory,
@@ -248,23 +250,37 @@ function fuseMultimodalDecision({
   }
 
   // ---------------------------------------------------------------------------
-  // 5. NO OCR ATTRIBUTES / PATTERNS MATCHED (Unrelated Image / Other Category)
-  // Strict Anti-Hallucination Gate: If OCR detects zero verifiable document attributes,
-  // visual prediction alone cannot verify a document. The document is classified as Other.
+  // 5. NO OCR ATTRIBUTES / PATTERNS MATCHED
+  // Distinguish between:
+  //   A) Blurred / unreadable image (OCR extracted nothing or sparse/garbled noise) -> Blurred Image
+  //   B) Clear/visible image with readable text not belonging to the 4 categories -> Other Document
   // ---------------------------------------------------------------------------
   else {
-    finalCategory = 'other';
-    finalConfidence = 0;
-    decisionStatus = 'WRONG_DOCUMENT';
-    confidenceLevel = 'LOW';
-    if (visualConfidence >= 0.85) {
+    const alnumChars = (rawText || '').replace(/[^A-Za-z0-9]/g, '').length;
+    const hasReadableOcrText = alnumChars >= 25 && ocrTextConfidence >= 35;
+
+    if (!hasReadableOcrText) {
+      finalCategory = 'blurred_image';
+      finalConfidence = 0;
+      decisionStatus = 'UNABLE_TO_VERIFY';
+      confidenceLevel = 'LOW';
       reasoning.push(
-        `Visual model indicated similarity to ${formatDocName(visualCategory)} (${(visualConfidence * 100).toFixed(1)}%), but OCR detected none of the required textual attributes or identity numbers for any supported document. Visual prediction alone cannot verify a document without OCR attribute confirmation. The document is classified as Other.`
+        `OCR could not extract readable text from the uploaded image (extracted ${alnumChars} alphanumeric characters at ${ocrTextConfidence}% confidence). The image appears blurry or unclear.`
       );
     } else {
-      reasoning.push(
-        'The uploaded image does not match any of the 4 supported Indian identity documents (Aadhaar Card, PAN Card, Indian Passport, or Driving Licence). No required document attributes or text markers were identified.'
-      );
+      finalCategory = 'other';
+      finalConfidence = 0;
+      decisionStatus = 'WRONG_DOCUMENT';
+      confidenceLevel = 'LOW';
+      if (visualConfidence >= 0.85) {
+        reasoning.push(
+          `Visual model indicated similarity to ${formatDocName(visualCategory)} (${(visualConfidence * 100).toFixed(1)}%), but OCR detected none of the required textual attributes or identity numbers for any supported document. Visual prediction alone cannot verify a document without OCR attribute confirmation. The document is classified as Other.`
+        );
+      } else {
+        reasoning.push(
+          'The uploaded image is readable, but its text does not match any of the 4 supported Indian identity documents (Aadhaar Card, PAN Card, Indian Passport, or Driving Licence).'
+        );
+      }
     }
   }
 
@@ -312,6 +328,9 @@ function fuseMultimodalDecision({
     } else {
       message = `${detectedDocTitle} detected. ${fakeReason || 'The document failed statutory validity and authenticity checks.'} Please upload an authentic, government-issued document.`;
     }
+  } else if (finalCategory === 'blurred_image') {
+    decisionStatus = 'UNABLE_TO_VERIFY';
+    message = 'Please upload a clear image.';
   } else if (finalCategory && finalCategory !== 'other') {
     if (finalCategory === selectedType) {
       decisionStatus = 'CORRECT_DOCUMENT';
@@ -335,7 +354,9 @@ function fuseMultimodalDecision({
     selectedType,
     detectedType: finalCategory,
     isFake: isFakeDocument || (finalCategory ? finalCategory.startsWith('fake_') : false),
-    subStatus: (isFakeDocument || (finalCategory && finalCategory.startsWith('fake_'))) ? 'FAKE_OR_INVALID' : undefined,
+    subStatus: (isFakeDocument || (finalCategory && finalCategory.startsWith('fake_')))
+      ? 'FAKE_OR_INVALID'
+      : (finalCategory === 'blurred_image' ? 'BLURRED_IMAGE' : undefined),
     confidence: Number(finalConfidence.toFixed(4)),
     confidenceLevel,
     message,

@@ -1,5 +1,5 @@
 import React from 'react';
-import { ShieldCheck, CheckCircle2, AlertCircle, RefreshCw } from 'lucide-react';
+import { CheckCircle2, AlertCircle, RefreshCw } from 'lucide-react';
 import DocVerifyLogo from './DocVerifyLogo';
 
 export default function Navbar({ activeTab, setActiveTab, modelStatus, serverOnline, checkingStatus, onRefreshStatus }) {

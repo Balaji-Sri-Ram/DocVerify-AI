@@ -706,6 +706,56 @@ runTest('Union of India Smart-Card DL & Label-Anchored Slashless Date Fallback (
   assert.strictEqual(auth.isCriticalFailure, false, 'Must NOT trigger critical failure');
 });
 
+// ---------------------------------------------------------
+// TEST 23: Blurred / Empty-OCR Image vs Readable Other Document
+// ---------------------------------------------------------
+runTest('Blurred / Empty-OCR Image Returns Blurred Image Instead of Other', () => {
+  const emptyOcrDecision = fuseMultimodalDecision({
+    selectedType: 'pan',
+    visualResult: {
+      detectedType: 'pan',
+      confidence: 0.88,
+      probabilities: { pan: 0.88, aadhaar: 0.06, driving_license: 0.03, passport: 0.03 }
+    },
+    ocrEvidence: {
+      aadhaar: { score: 0, hasStrongIndicator: false, strongMatches: [], supportingMatches: [], patterns: [] },
+      pan: { score: 0, hasStrongIndicator: false, strongMatches: [], supportingMatches: [], patterns: [] },
+      passport: { score: 0, hasStrongIndicator: false, strongMatches: [], supportingMatches: [], patterns: [] },
+      driving_license: { score: 0, hasStrongIndicator: false, strongMatches: [], supportingMatches: [], patterns: [] }
+    },
+    ocrTextConfidence: 15,
+    rawText: '   ',
+    imageQuality: { sharpnessScore: 120, avgBrightness: 110, isBlurry: false, isTooDark: false, isGlared: false, isClear: true }
+  });
+
+  assert.strictEqual(emptyOcrDecision.status, 'UNABLE_TO_VERIFY', 'Empty OCR must return UNABLE_TO_VERIFY');
+  assert.strictEqual(emptyOcrDecision.detectedType, 'blurred_image', 'Detected type must be blurred_image, not other');
+  assert.strictEqual(emptyOcrDecision.subStatus, 'BLURRED_IMAGE', 'subStatus must be BLURRED_IMAGE');
+  assert.strictEqual(emptyOcrDecision.message, 'Please upload a clear image.', 'Must prompt user to upload a clear image');
+
+  // Clear readable text not belonging to any of the 4 categories -> Other
+  const readableOtherDecision = fuseMultimodalDecision({
+    selectedType: 'pan',
+    visualResult: {
+      detectedType: 'pan',
+      confidence: 0.40,
+      probabilities: { pan: 0.40, aadhaar: 0.25, driving_license: 0.20, passport: 0.15 }
+    },
+    ocrEvidence: {
+      aadhaar: { score: 0, hasStrongIndicator: false, strongMatches: [], supportingMatches: [], patterns: [] },
+      pan: { score: 0, hasStrongIndicator: false, strongMatches: [], supportingMatches: [], patterns: [] },
+      passport: { score: 0, hasStrongIndicator: false, strongMatches: [], supportingMatches: [], patterns: [] },
+      driving_license: { score: 0, hasStrongIndicator: false, strongMatches: [], supportingMatches: [], patterns: [] }
+    },
+    ocrTextConfidence: 82,
+    rawText: 'Monthly Electricity Bill Statement Consumer Number 9845123456 Total Amount Due Rs 1450',
+    imageQuality: { sharpnessScore: 450, avgBrightness: 180, isBlurry: false, isTooDark: false, isGlared: false, isClear: true }
+  });
+
+  assert.strictEqual(readableOtherDecision.status, 'WRONG_DOCUMENT', 'Clear non-ID document must return WRONG_DOCUMENT');
+  assert.strictEqual(readableOtherDecision.detectedType, 'other', 'Clear non-ID document must be classified as other');
+});
+
 console.log('\n====================================================');
 console.log(`Results: ${passedTests}/${totalTests} tests passed.`);
 console.log('====================================================\n');
